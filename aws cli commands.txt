@@ -1,0 +1,129 @@
+[EC2]
+
+aws ec2 describe-instances
+
+aws ec2 run-instances --image-id ami-0360c520857e3138f --instance-type t3.micro --key-name n_virginia --security-group-ids sg-0bd887f6c071b1d63 --subnet-id subnet-045985471204d0234	
+
+aws ec2 stop-instances --instance-ids i-0c98f7aed4ccfdeda
+
+aws ec2 terminate-instances --instance-ids i-04818745e28084aad
+
+===================================================
+creating public and private subnet, private instance through launch template and attaching load balancer
+
+
+[vpc]
+
+aws ec2 create-vpc --cidr-block 192.168.0.0/16 --tag-specifications  'ResourceType=vpc,Tags=[{Key=Name,Value=new_vpc}]' --region us-east-1
+
+aws ec2 create-subnet --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=public_subnet}]' --availability-zone us-east-1a --cidr-block 192.168.1.0/24 --vpc-id vpc-09c6b6eb416a19114
+
+aws ec2 create-subnet --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=private_subnet}]' --availability-zone us-east-1a --cidr-block 192.168.2.0/24 --vpc-id vpc-09c6b6eb416a19114
+
+aws ec2 create-route-table --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=public_route_table}]' --vpc-id vpc-09c6b6eb416a19114
+
+aws ec2 create-route-table --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=private_route_table}]' --vpc-id vpc-09c6b6eb416a19114
+
+aws ec2 create-internet-gateway  --query InternetGateway.InternetGatewayId --output text
+
+aws ec2 attach-internet-gateway --vpc-id vpc-09c6b6eb416a19114 --internet-gateway-id igw-0f7b38b433cac8e3a
+
+aws ec2 create-route --route-table-id rtb-031aabcbac70956b6 --destination-cidr-block 0.0.0.0/0 --gateway-id  igw-0f7b38b433cac8e3a
+
+aws ec2 associate-route-table --route-table-id rtb-031aabcbac70956b6 --subnet-id subnet-06bb6bce9ca53658d (public)
+
+aws ec2 associate-route-table --route-table-id rtb-0ff803de837fa03e9 --subnet-id subnet-083f20ceacb9a7e27  (private)
+
+aws ec2 allocate-address (eipalloc-0febab78c0f2c0b0b)
+
+aws ec2 create-nat-gateway --allocation-id eipalloc-0febab78c0f2c0b0b --subnet-id subnet-06bb6bce9ca53658d
+
+aws ec2 create-route --route-table-id rtb-0ff803de837fa03e9 --destination-cidr-block 0.0.0.0/0 --gateway-id nat-044a062603292c698
+
+aws ec2 create-key-pair --key-name mynewkeypair --key-type rsa --key-format pem --tag-specifications 'ResourceType=key-pair,Tags=[{Key=Name,Value=mynewkeypair}]' --query "KeyMaterial"  --output text > mynewkeypair.pem
+
+aws ec2 create-security-group --group-name MynewSecurityGroup --description "My new security group" --vpc-id vpc-09c6b6eb416a19114 --tag-specifications 'ResourceType=security-group,Tags=[{Key=Name,Value=my_new_securitygroup}]'
+
+
+
+aws ec2 authorize-security-group-ingress --group-id sg-05c806c4d1fd34f61  --protocol tcp --port 22 --cidr 0.0.0.0/0 | sgr-009afbd94780c7a6a
+
+aws ec2 authorize-security-group-ingress --group-id sg-05c806c4d1fd34f61  --protocol tcp --port 80 --cidr  0.0.0.0/0 | sgr-03e89407041a31830
+
+
+
+aws ec2 create-launch-template --launch-template-name mynewtemplate --launch-template-data '{ "ImageId": "ami-0360c520857e3138f", "InstanceType": "t3.micro","KeyName": "mynewkeypair", "SecurityGroupIds": ["sg-05c806c4d1fd34f61"],BlockDeviceMappings": [
+      {
+        "DeviceName": "/dev/xvda",
+        "Ebs": {
+          "VolumeSize": 8,
+          "DeleteOnTermination": true
+        }
+      }
+    ]
+  }'
+
+
+aws ec2 create-launch-template --launch-template-name mynewtemplate --launch-template-data file://launchtemplate.json  |  lt-01af22814f50345ae
+
+
+aws autoscaling create-auto-scaling-group --auto-scaling-group-name my_new_asg --launch-template LaunchTemplateId=lt-01af22814f50345ae --min-size 1 --max-size 3 --desired-capacity 1 --vpc-zone-identifier subnet-083f20ceacb9a7e27
+
+
+aws elbv2 create-target-group --name my-targets --protocol HTTP --port 80 --target-type instance --vpc-id vpc-09c6b6eb416a19114 | arn:aws:elasticloadbalancing:us-east-1:562273658226:targetgroup/my-targets/513c5ee70a7affd2
+
+aws autoscaling attach-load-balancer-target-groups --auto-scaling-group-name my_new_asg --target-group-arns arn:aws:elasticloadbalancing:us-east-1:562273658226:targetgroup/my-targets/513c5ee70a7affd2
+
+aws elbv2 register-targets --target-group-arn arn:aws:elasticloadbalancing:us-east-1:562273658226:targetgroup/my-targets/513c5ee70a7affd2 --targets Id=i-0aebaa9ff893c0715
+
+aws elbv2 create-load-balancer --name my-load-balancer --subnets subnet-06bb6bce9ca53658d subnet-0049250ca770e97ca --security-groups sg-05c806c4d1fd34f61 --type application --ip-address-type ipv4 | arn:aws:elasticloadbalancing:us-east-1:562273658226:loadbalancer/app/my-load-balancer/2f2c99a63824c291
+
+aws elbv2 create-listener --load-balancer-arn arn:aws:elasticloadbalancing:us-east-1:562273658226:loadbalancer/app/my-load-balancer/2f2c99a63824c291 --protocol HTTP --port 80 --default-actions Type=forward,TargetGroupArn=arn:aws:elasticloadbalancing:us-east-1:562273658226:targetgroup/my-targets/513c5ee70a7affd2
+
+aws autoscaling attach-load-balancer-target-groups --auto-scaling-group-name my_new_asg --target-group-arns arn:aws:elasticloadbalancing:us-east-1:562273658226:targetgroup/my-targets/513c5ee70a7affd2
+
+===================================================
+
+aws ec2 run-instances --image-id ami-0360c520857e3138f --instance-type t3.micro --key-name n_virginia --security-group-ids sg-05c806c4d1fd34f61 --subnet-id subnet-083f20ceacb9a7e27 --tag-specifications  'ResourceType=instance,Tags=[{Key=Name,Value=private_instance}]'  | i-0ea99d2bfaf5f8e5e
+
+aws ec2 terminate-instances --instance-ids i-05a5c5251d6f87f98
+
+===================================================
+
+connecting to s3 bucket using vpc endpoint from a private instance
+
+===================================================
+
+
+aws ec2 run-instances --image-id ami-0360c520857e3138f --instance-type t3.micro --key-name n_virginia --security-group-ids sg-05c806c4d1fd34f61 --subnet-id subnet-06bb6bce9ca53658d --tag-specifications  'ResourceType=instance,Tags=[{Key=Name,Value=public_instance}]' --associate-public-ip-address
+
+
+	
+aws s3 mb s3://my-new-bucket-5070 --region us-east-1
+
+aws ec2 create-vpc-endpoint  --vpc-id vpc-09c6b6eb416a19114 --vpc-endpoint-type Interface --service-name com.amazonaws.us-east-1.s3 --subnet-ids subnet-083f20ceacb9a7e27 --security-group-id sg-05c806c4d1fd34f61 --tag-specifications 'ResourceType=vpc-endpoint,Tags=[{Key=service,Value=S3}]'
+
+aws iam create-role --role-name Test-Role --assume-role-policy-document file://trust-policy.json   |  arn:aws:iam::562273658226:role/Test-Role
+
+aws iam create-policy --policy-name instance-s3-full-access --policy-document file://s3policy.json 
+
+aws iam attach-role-policy --policy-arn arn:aws:iam::562273658226:policy/instance-s3-full-access --role-name Test-Role
+
+aws iam create-instance-profile   --instance-profile-name instance-s3-using-vep
+
+aws iam add-role-to-instance-profile --role-name Test-Role --instance-profile-name instance-s3-using-vep
+
+aws ec2 associate-iam-instance-profile  --instance-id i-0ea99d2bfaf5f8e5e --iam-instance-profile Name=instance-s3-using-vep
+
+===================================================
+creating cloud watch for the instance and stooping the instance using alarm actions
+
+aws cloudwatch put-metric-alarm --alarm-name my-new-alarm --actions-enabled --alarm-actions arn:aws:automate:us-east-1:ec2:stop arn:aws:sns:us-east-1:562273658226:my-new-alarm --metric-name CPUUtilization --statistic Average --period 300 --threshold 40 --comparison-operator GreaterThanThreshold --dimensions "Name=InstanceId,Value=i-0897c480075155947"  --unit Percent --evaluation-periods 1 --namespace AWS/EC2 
+
+aws sns create-topic --name my-new-alarm
+
+aws sns subscribe --topic-arn arn:aws:sns:us-east-1:562273658226:my-new-alarm --protocol email  --notification-endpoint mbsuryaprakash507@gmail.com
+
+===================================================
+aws sns create-topic --name my-cloudtrail-alarm
+
